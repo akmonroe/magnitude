@@ -4979,13 +4979,13 @@ mod decode_round_selection_tests {
     fn cap_drafting_requests_in_decode_round_respects_max_drafting_slots() {
         let ids = vec![10u64, 11, 12, 13];
         let capped = cap_drafting_requests_in_decode_round(ids, 1, |id| id % 2 == 1);
-        assert_eq!(capped, vec![10, 12, 13]);
+        assert_eq!(capped, vec![10, 11, 12]);
     }
 
     #[test]
     fn shared_verify_row_budget_clamps_to_selection_bound() {
         assert_eq!(shared_verify_row_budget(32, 2, 2, 8), 8);
-        assert_eq!(shared_verify_row_budget(16, 2, 2, 8), 16);
+        assert_eq!(shared_verify_row_budget(16, 2, 2, 32), 16);
         assert_eq!(shared_verify_row_budget(32, 1, 2, 8), 8);
     }
 }

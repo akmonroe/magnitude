@@ -7204,7 +7204,22 @@ mod draft_path_floor_tests {
         use crate::ComponentSelection;
         use magnitude_family_contracts::{WeightKind, WeightScope};
 
-        let (definition, manifest) = crate::planning::fixtures::separate_draft_fixture(false);
+        let (mut definition, mut manifest) =
+            crate::planning::fixtures::separate_draft_fixture(false);
+        let vocabulary = 201_024u64;
+        let hidden = definition.decoder.hidden;
+        definition.decoder.vocabulary = vocabulary;
+        definition.decoder.entry.embedding.shape = vec![vocabulary, hidden];
+        definition.decoder.exit.output.shape = vec![vocabulary, hidden];
+        for tensor in &mut manifest.target.tensors {
+            if tensor.name == definition.decoder.entry.embedding.name {
+                tensor.shape = vec![vocabulary, hidden];
+                tensor.nbytes = vocabulary * hidden * 2;
+            } else if tensor.name == definition.decoder.exit.output.name {
+                tensor.shape = vec![vocabulary, hidden];
+                tensor.nbytes = (vocabulary * hidden / 32) * 34; // Q8_0
+            }
+        }
         let selection = ComponentSelection {
             head: true,
             vision: false,
