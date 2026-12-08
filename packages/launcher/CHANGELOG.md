@@ -1,5 +1,11 @@
 # @magnitudedev/cli
 
+## 0.3.21
+
+### Patch Changes
+
+- [#397](https://github.com/magnitudedev/magnitude/pull/397) [`a004a3b`](https://github.com/magnitudedev/magnitude/commit/a004a3bbd5b05d64cda78ee023817353a36b1b7e) Thanks [@HEOJUNFO](https://github.com/HEOJUNFO)! - Stop each streamed Anthropic Messages content block before the next one starts, as the Anthropic API does, so Anthropic SDK clients report each thinking, text and tool-use block when it ends instead of the last block repeated.
+
 ## 0.3.20
 
 ### Patch Changes
