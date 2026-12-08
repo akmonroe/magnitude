@@ -5545,7 +5545,15 @@ impl<'a> Tuner<'a> {
         let budget = self.budget();
         let needs_receipts = self.context.observer.needs_receipts();
         let usable = |choice: &StoredChoice| {
-            choice.settled && (choice.demanded || !demanded) && choice.searched_within(budget)
+            choice.settled
+                && (choice.demanded || !demanded)
+                && choice.searched_within(budget)
+                // Expired searches that never promoted a measured choice left
+                // only refused formations and canonical defaults — revisit them
+                // on later loads instead of freezing the load's tuning walk.
+                && (choice.chosen.promoted
+                    || choice.measured > 0
+                    || choice.stop != Some(seismic::SearchStop::Expired))
         };
         // A fresh preparation searches again and replaces the stored record.
         // Any other serves the stored record under this load's requirement.

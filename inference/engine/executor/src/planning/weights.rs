@@ -5107,10 +5107,8 @@ fn plan_draft_shortlist(
 }
 
 /// Shared planner for a narrow 2-bit coarse shortlist copy of `Target::Output`
-/// bound at `scope / WeightKind::DraftOutput`. Skipped when the target output
-/// is progressive-eligible (`Q8_0` without softcap, which replaces packed
-/// `Output` with planes), when the vocabulary is small, or when the target
-/// output is already narrow.
+/// bound at `scope / WeightKind::DraftOutput`. Skipped when the vocabulary is
+/// small or when the target output is already narrow.
 fn plan_target_output_shortlist(
     definition: &ModelDefinition,
     scope: WeightScope,
@@ -5137,21 +5135,9 @@ fn plan_target_output_shortlist(
     if !descriptor.is_shortlist() || output.upload != output.source {
         return Ok(None);
     }
-    // Progressive planes replace packed `Target::Output`, leaving no packed
-    // table for shortlist exact refinement. Progressive planes are only offered
-    // when `Target::Output` has no import transforms (`select`).
-    let progressive_eligible = definition.decoder.exit.softcap.is_none_or(|cap| cap == 0.0)
-        && output.scale.is_none()
-        && output.descriptor.transforms.is_empty()
-        && crate::import_transforms::progressive_matrix(
-            ProgressiveCodeDepth::Eight,
-            &output.shape,
-            output.source,
-        )
-        .is_some();
-    if progressive_eligible {
-        return Ok(None);
-    }
+    // Draft proposing readout imports a coarse shortlist from the GGUF output
+    // tensor regardless of whether target decode later selects progressive
+    // planes over the packed projection at finalize.
     if !crate::shortlist::benefits_from_shortlist(output.source, &output.shape) {
         return Ok(None);
     }
