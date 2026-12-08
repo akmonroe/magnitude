@@ -3297,7 +3297,8 @@ impl<F: ProgramFamily> Service<F> {
                 group(&self.domain, launch.operations),
                 limits.max_drafting_slots,
                 limits.max_selected_rows,
-            ),
+            )
+            .into(),
         }))
     }
 
@@ -3866,9 +3867,10 @@ impl<F: ProgramFamily> Service<F> {
                 if message.contains("selection bound") && group_.operations().len() >= 2 =>
             {
                 let _ = self.domain.close_unchained_group();
-                if let Ok((leading, trailing)) = group_.split_last() {
-                    return Ok(Provisioned::Split(leading, trailing));
-                }
+                group_ = match group_.split_last() {
+                    Ok((leading, trailing)) => return Ok(Provisioned::Split(leading, trailing)),
+                    Err(whole) => whole,
+                };
                 Ok(Provisioned::Refused(group_, refused_alone(DomainError::Input(message.clone()))))
             }
             Err(error @ (DomainError::Capacity(_) | DomainError::Input(_))) => {

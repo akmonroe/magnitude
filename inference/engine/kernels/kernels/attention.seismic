@@ -1946,7 +1946,7 @@ native attention_prefill_k8v4 for cuda from "cuda/attention_prefill_k8v4.cu":
 # as history tiles decode as they are staged.
 native attention_prefill_k8v4 for vulkan from "vulkan/attention_prefill_k8v4.comp":
     static (KV, G, P, S, I, U, F, NQ, N, NV, B, KC, KP, VC, VP, SK, RA, RT, RO, VK)
-    params (arithmetic ROWS in [64, 128] default greatest where G <= ROWS and ROWS / G <= 32 and 64 * (min(2 * P + S, 256) + 8) + ROWS / 16 * 2048 <= device.shared_bytes_per_group, arithmetic SPLIT_GROUPS in [1, 256, 128, 512] default 1 where SPLIT_GROUPS == 1 or SPLIT_GROUPS / 4 >= device.units or SPLIT_GROUPS == 512)
+    params (arithmetic ROWS in [64, 128] default greatest where G <= ROWS and ROWS / G <= 32 and 64 * (min(2 * P + S, 256) + 8) + ROWS / 16 * 2048 <= device.shared_bytes_per_group, arithmetic SPLIT_GROUPS in [1, 256, 128, 512] default least where SPLIT_GROUPS == 1 or SPLIT_GROUPS / 4 >= device.units or SPLIT_GROUPS == 512)
     let PREFILL_PARTS = max(1, ceil_div(SPLIT_GROUPS, ceil_div(M, ROWS / G) * KV))
     let FLASH_WINDOW = 64 + 192 * device.matrix * device.wide_accumulators
     let ROUND_BUDGET = device.units * (131072 + device.matrix * 1966080)
