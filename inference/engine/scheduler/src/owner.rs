@@ -249,6 +249,42 @@ fn closes_prompt(round: &Round, operations: &[Operation]) -> bool {
     position + tokens.len() == member.state.generation().prompt().len()
 }
 
+/// Decode-round selection: keep every non-drafting request and at most
+/// `max_drafting_slots` drafting ones in scheduler order.
+pub(crate) fn cap_drafting_requests_in_decode_round<T>(
+    requests: Vec<T>,
+    max_drafting_slots: usize,
+    drafting: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let mut drafting_kept = 0usize;
+    requests
+        .into_iter()
+        .filter(|item| {
+            if drafting(item) {
+                if drafting_kept < max_drafting_slots {
+                    drafting_kept += 1;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
+/// Row budget passed to [`magnitude_generation::share_rows`] for a decode
+/// launch: never above the load's selection bound.
+pub(crate) fn shared_verify_row_budget(
+    decode_token_budget: usize,
+    drafted_requests: usize,
+    total_requests: usize,
+    selection_bound: usize,
+) -> usize {
+    (decode_token_budget * drafted_requests / total_requests.max(1)).min(selection_bound)
+}
+
 /// The selection bound `operations` spend: every selected target row, and one
 /// per drafting request.
 fn selection_charge(operations: &[Operation]) -> usize {
@@ -3114,20 +3150,9 @@ impl<F: ProgramFamily> Service<F> {
         // A load stepped down for a bank (`with_decode_rows_cap`) may admit only
         // one drafting request per launch while several decode together.
         if matches!(selection.phase(), Phase::Decode) {
-            let max_drafting = self.domain.execution.policy().limits().max_drafting_slots;
-            let mut drafting_in_launch = 0usize;
-            requests.retain(|id| {
-                let drafting = self.requests[id].state.generation().draft_outlook().is_some();
-                if drafting {
-                    if drafting_in_launch < max_drafting {
-                        drafting_in_launch += 1;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    true
-                }
+            let max_drafting = self.domain.execution_limits().max_drafting_slots;
+            requests = cap_drafting_requests_in_decode_round(requests, max_drafting, |id| {
+                self.requests[id].state.generation().draft_outlook().is_some()
             });
         }
         // Requests take rows from one phase-wide token budget in selection
@@ -3175,8 +3200,7 @@ impl<F: ProgramFamily> Service<F> {
             .iter()
             .map(|(_, outlook)| outlook.clone())
             .collect::<Vec<_>>();
-        let share_row_budget =
-            (budget * drafted.len() / requests.len().max(1)).min(selection_bound);
+        let share_row_budget = shared_verify_row_budget(budget, drafted.len(), requests.len(), selection_bound);
         let shares = magnitude_generation::share_rows(&outlooks, share_row_budget)
         .map(|shares| {
             drafted
@@ -4944,6 +4968,25 @@ fn combine_yielded(evicted_prefixes: bool, yielded: Yielded) -> Yielded {
     match (evicted_prefixes, yielded) {
         (true, Yielded::Nothing) => Yielded::Released { released: 0, returned: 0 },
         (_, yielded) => yielded,
+    }
+}
+
+#[cfg(test)]
+mod decode_round_selection_tests {
+    use super::{cap_drafting_requests_in_decode_round, shared_verify_row_budget};
+
+    #[test]
+    fn cap_drafting_requests_in_decode_round_respects_max_drafting_slots() {
+        let ids = vec![10u64, 11, 12, 13];
+        let capped = cap_drafting_requests_in_decode_round(ids, 1, |id| id % 2 == 1);
+        assert_eq!(capped, vec![10, 12, 13]);
+    }
+
+    #[test]
+    fn shared_verify_row_budget_clamps_to_selection_bound() {
+        assert_eq!(shared_verify_row_budget(32, 2, 2, 8), 8);
+        assert_eq!(shared_verify_row_budget(16, 2, 2, 8), 16);
+        assert_eq!(shared_verify_row_budget(32, 1, 2, 8), 8);
     }
 }
 

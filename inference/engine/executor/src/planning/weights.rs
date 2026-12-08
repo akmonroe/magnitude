@@ -7197,6 +7197,53 @@ mod draft_path_floor_tests {
         }
     }
 
+    /// Q8_0 target output is progressive-readout eligible, but DFlash still
+    /// plans a `DraftOutput` coarse shortlist (Flash-Next / GTR9 regression).
+    #[test]
+    fn q8_0_progressive_eligible_target_still_plans_dflash_draft_output_shortlist() {
+        use crate::ComponentSelection;
+        use magnitude_family_contracts::{WeightKind, WeightScope};
+
+        let (definition, manifest) = crate::planning::fixtures::separate_draft_fixture(false);
+        let selection = ComponentSelection {
+            head: true,
+            vision: false,
+        };
+        let method = crate::PlannedMethod::DFlash {
+            proposals: 7,
+            widths: crate::DraftWidths::Adaptive,
+        };
+        for layout in [Layout::Rows32, Layout::Mma16, Layout::Rows16] {
+            let load = ModelLoadPlan::derive(
+                &manifest,
+                &definition,
+                selection,
+                layout,
+                method,
+                crate::planning::fixtures::LIMITS,
+            )
+            .unwrap()
+            .with_readout_candidates(&definition)
+            .unwrap();
+            assert!(
+                !load.readout_candidates().is_empty(),
+                "Q8_0 fixture must offer progressive readout candidates on {layout:?}"
+            );
+            let draft_output = load
+                .weights()
+                .find(|w| {
+                    w.role
+                        == WeightRole {
+                            scope: WeightScope::Draft,
+                            kind: WeightKind::DraftOutput,
+                        }
+                })
+                .unwrap_or_else(|| panic!("DraftOutput shortlist planned on {layout:?}"));
+            assert!(draft_output.descriptor.is_shortlist());
+            assert_eq!(draft_output.resident.representation(), "q2g64");
+        }
+    }
+
     /// Separate drafts sharing an unpadded target vocabulary (`unpadded_vocabulary < vocabulary`,
     /// e.g. Inkling 2 Mini `200058 < 201024`) plan a sliced `q2g64` `DraftOutput` shortlist with
     /// `[Rows(0..200058), Shortlist]` and retain its repack `ImportProgramSlot` for eviction/reimport.
