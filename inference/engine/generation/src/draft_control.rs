@@ -2057,6 +2057,9 @@ pub struct DraftController {
     /// probe so `choose` and `seal` (`verify()`) agree by construction.
     probe_verify: Option<usize>,
     switch: SwitchStage,
+    /// Block drafters (DFlash/DSpark) always generate at least this many
+    /// proposals per anchored round when the request has room (`0` disables).
+    block_generate_floor: usize,
 }
 
 impl DraftController {
@@ -2115,6 +2118,7 @@ impl DraftController {
             sealed_plan: None,
             probe_verify: None,
             switch: SwitchStage::Ready,
+            block_generate_floor: 0,
         }
     }
 
@@ -2132,6 +2136,7 @@ impl DraftController {
             extra.extend((native + 1)..=widest);
         }
         controller.verify_extra = extra;
+        controller.block_generate_floor = widest;
         controller
     }
 
@@ -2770,11 +2775,14 @@ impl DraftController {
         // A plain decode taken to measure it changes no choice (see
         // [`Self::costs`]).
         let measuring = plain_unsettled || plain_look;
-        let generated = if measuring {
+        let mut generated = if measuring {
             0
         } else {
             knee_probe.or(wider_unsettled).unwrap_or(generated)
         };
+        if anchored && !measuring && self.block_generate_floor > 0 {
+            generated = generated.max(self.block_generate_floor.min(limit));
+        }
         let debug_transition = if !measuring && self.chosen != Some(generated > 0) {
             Some((
                 costs.verify(costs.sequences.max(1)),

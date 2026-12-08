@@ -3288,11 +3288,16 @@ impl<F: ProgramFamily> Service<F> {
             self.scheduler.completed(selection, 0);
             return Ok(Selected::Retry);
         }
+        let limits = self.domain.execution_limits();
         Ok(Selected::Round(Round {
             selection,
             started: self.now,
             members: launch.members,
-            groups: group(&self.domain, launch.operations).into_iter().collect(),
+            groups: crate::domain::split_groups_by_selection_limits(
+                group(&self.domain, launch.operations),
+                limits.max_drafting_slots,
+                limits.max_selected_rows,
+            ),
         }))
     }
 
@@ -3856,6 +3861,15 @@ impl<F: ProgramFamily> Service<F> {
             Err(DomainError::Capacity(_)) if pending || self.others_stand(&group_) => {
                 let _ = self.domain.close_unchained_group();
                 Ok(Provisioned::Short(group_, Wait { at: self.epoch, on: WaitsOn::Memory }))
+            }
+            Err(DomainError::Input(ref message))
+                if message.contains("selection bound") && group_.operations().len() >= 2 =>
+            {
+                let _ = self.domain.close_unchained_group();
+                if let Ok((leading, trailing)) = group_.split_last() {
+                    return Ok(Provisioned::Split(leading, trailing));
+                }
+                Ok(Provisioned::Refused(group_, refused_alone(DomainError::Input(message.clone()))))
             }
             Err(error @ (DomainError::Capacity(_) | DomainError::Input(_))) => {
                 let _ = self.domain.close_unchained_group();

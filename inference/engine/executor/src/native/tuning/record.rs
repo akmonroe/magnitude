@@ -207,12 +207,13 @@ impl StoredChoice {
     /// Whether a settled stored record may be served on a later load without
     /// searching the unit again (see [`crate::native::tuning::Tuner::stored`]).
     pub(crate) fn reusable_on_load(&self, budget: std::time::Duration, demanded: bool) -> bool {
-        self.settled
-            && (self.demanded || !demanded)
-            && self.searched_within(budget)
-            && (self.chosen.promoted
-                || self.measured > 0
-                || self.stop != Some(SearchStop::Expired))
+        if !self.settled || !(self.demanded || !demanded) || !self.searched_within(budget) {
+            return false;
+        }
+        match self.stop {
+            Some(SearchStop::Expired) => self.chosen.promoted,
+            _ => self.chosen.promoted || self.measured > 0,
+        }
     }
 
     /// The choice as a search publishes it before its optional work stops:
@@ -317,5 +318,11 @@ mod reusable_on_load_tests {
     fn expired_promoted_stored_choice_remains_reusable_on_load() {
         let choice = expired_settled_choice(true, 1);
         assert!(choice.reusable_on_load(Duration::from_secs(60), false));
+    }
+
+    #[test]
+    fn expired_with_measured_but_not_promoted_is_not_reusable_on_load() {
+        let choice = expired_settled_choice(false, 1);
+        assert!(!choice.reusable_on_load(Duration::from_secs(60), false));
     }
 }

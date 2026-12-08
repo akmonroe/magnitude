@@ -3863,6 +3863,18 @@ fn verify_widths_retains_native_and_tail_widths_in_top_row_class() {
     assert_eq!(ctrl15.verify_widths(15, true), vec![0, 1, 3, 7, 15]);
 }
 
+#[test]
+fn block_drafter_generate_floor_uses_full_block_width() {
+    use super::DraftDecision;
+    let load = Arc::new(DraftLoad::default());
+    let mut ctrl = DraftController::with_lookahead_tail(5, 7, load);
+    assert_eq!(
+        ctrl.generate_with_pld(7, 128, true, 0),
+        DraftDecision::Neural(7),
+        "block drafters must generate the full native block when anchored"
+    );
+}
+
 /// Regression for Sparky `25bbb4` B1: when `choose()` triggers a `look` at
 /// `generated = 7` while `verify(8)` is still unproven (e.g. only 1 cold sample
 /// at round 1) and a pessimistic prior makes `v = 3` look faster, `verify()`
