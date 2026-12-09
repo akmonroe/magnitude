@@ -4813,3 +4813,73 @@ fn parked_drafter_restore_reclaims_bank_or_preserves_parked_for_target_only_deco
     drop(domain);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// A block drafter head may only reserve proposal counts prepared on the load
+/// ([`crate::PlannedMethod::block_widths`]); wider lookahead verify widths
+/// are not head block passes.
+#[test]
+fn block_head_requirements_reject_unprepared_draft_width() {
+    use crate::planning::fixtures::separate_draft_fixture;
+    use crate::{DraftWidths, PlannedMethod};
+
+    let (mut definition, manifest) = separate_draft_fixture(true);
+    definition
+        .draft
+        .as_mut()
+        .expect("separate draft fixture")
+        .block_size = 8;
+    definition.validate().unwrap();
+    let method = PlannedMethod::DFlash {
+        proposals: 3,
+        widths: DraftWidths::Adaptive,
+    };
+    let (mut domain, mut bindings) = fixture_over(
+        definition,
+        manifest,
+        limits(8, 1, false),
+        method,
+        None,
+        false,
+        platform::DeviceRequest::Backend(seismic::BackendName::Cpu),
+    );
+    let request = RequestId(1);
+    measure_load(&mut domain, &mut bindings);
+    open(&mut domain, &mut bindings, request);
+    let select = SelectSpec {
+        sampling: crate::Sampling::Greedy,
+        seed: 0,
+        position: 0,
+        domain: 0,
+        mask: None,
+        shaping: crate::Shaping::default(),
+        history: None,
+    };
+    let row_bytes = domain.head_conditioning_bytes();
+    let block_head = |proposals: usize| Operation::Head {
+        request,
+        phase: crate::HeadPhase::Generation,
+        tokens: vec![crate::TokenId(1)],
+        conditioning: crate::FeatureRows::new(vec![0u8; row_bytes].into(), 1)
+            .unwrap()
+            .into(),
+        position: 0,
+        proposals: vec![select.clone(); proposals],
+        form: crate::DraftForm::Block,
+    };
+    assert_eq!(
+        domain.execution.policy().method().block_widths(),
+        vec![1, 3],
+        "fixture must match a capped block-drafter load"
+    );
+
+    let err = domain
+        .requirements(&[block_head(5)])
+        .expect_err("five proposals are not prepared when the load caps at three");
+    assert!(
+        err.to_string().contains("draft width was not prepared"),
+        "unexpected error: {err}"
+    );
+
+    domain.requirements(&[block_head(3)]).unwrap();
+    domain.requirements(&[block_head(1)]).unwrap();
+}

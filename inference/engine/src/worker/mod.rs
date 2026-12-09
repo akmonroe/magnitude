@@ -357,7 +357,7 @@ fn build_single_execution_owner(
         .factory_for_domain(
             &manifest.package.identity.to_string(),
             domain.fronts(),
-            prepared_method.draft_rows(),
+            prepared_method,
             defer_prefill_priming,
         )
         .map_err(internal)?;
@@ -466,7 +466,7 @@ fn load_mesh_worker(
                 .factory_for_domain(
                     &manifest.package.identity.to_string(),
                     false,
-                    prepared_method.draft_rows(),
+                    prepared_method,
                     defer_prefill_priming,
                 )
                 .map_err(internal)?;

@@ -5107,10 +5107,8 @@ fn plan_draft_shortlist(
 }
 
 /// Shared planner for a narrow 2-bit coarse shortlist copy of `Target::Output`
-/// bound at `scope / WeightKind::DraftOutput`. Skipped when the target output
-/// is progressive-eligible (`Q8_0` without softcap, which replaces packed
-/// `Output` with planes), when the vocabulary is small, or when the target
-/// output is already narrow.
+/// bound at `scope / WeightKind::DraftOutput`. Skipped when the vocabulary is
+/// small or when the target output is already narrow.
 fn plan_target_output_shortlist(
     definition: &ModelDefinition,
     scope: WeightScope,
@@ -5137,21 +5135,9 @@ fn plan_target_output_shortlist(
     if !descriptor.is_shortlist() || output.upload != output.source {
         return Ok(None);
     }
-    // Progressive planes replace packed `Target::Output`, leaving no packed
-    // table for shortlist exact refinement. Progressive planes are only offered
-    // when `Target::Output` has no import transforms (`select`).
-    let progressive_eligible = definition.decoder.exit.softcap.is_none_or(|cap| cap == 0.0)
-        && output.scale.is_none()
-        && output.descriptor.transforms.is_empty()
-        && crate::import_transforms::progressive_matrix(
-            ProgressiveCodeDepth::Eight,
-            &output.shape,
-            output.source,
-        )
-        .is_some();
-    if progressive_eligible {
-        return Ok(None);
-    }
+    // Draft proposing readout imports a coarse shortlist from the GGUF output
+    // tensor regardless of whether target decode later selects progressive
+    // planes over the packed projection at finalize.
     if !crate::shortlist::benefits_from_shortlist(output.source, &output.shape) {
         return Ok(None);
     }
@@ -7208,6 +7194,68 @@ mod draft_path_floor_tests {
             for i in 5..9 {
                 assert!(!plans[i].descriptor.is_draft_q8_0(), "plan {i} kept untouched on {layout:?}");
             }
+        }
+    }
+
+    /// Q8_0 target output is progressive-readout eligible, but DFlash still
+    /// plans a `DraftOutput` coarse shortlist (Flash-Next / GTR9 regression).
+    #[test]
+    fn q8_0_progressive_eligible_target_still_plans_dflash_draft_output_shortlist() {
+        use crate::ComponentSelection;
+        use magnitude_family_contracts::{WeightKind, WeightScope};
+
+        let (mut definition, mut manifest) =
+            crate::planning::fixtures::separate_draft_fixture(false);
+        let vocabulary = 201_024u64;
+        let hidden = definition.decoder.hidden;
+        definition.decoder.vocabulary = vocabulary;
+        definition.decoder.entry.embedding.shape = vec![vocabulary, hidden];
+        definition.decoder.exit.output.shape = vec![vocabulary, hidden];
+        for tensor in &mut manifest.target.tensors {
+            if tensor.name == definition.decoder.entry.embedding.name {
+                tensor.shape = vec![vocabulary, hidden];
+                tensor.nbytes = vocabulary * hidden * 2;
+            } else if tensor.name == definition.decoder.exit.output.name {
+                tensor.shape = vec![vocabulary, hidden];
+                tensor.nbytes = (vocabulary * hidden / 32) * 34; // Q8_0
+            }
+        }
+        let selection = ComponentSelection {
+            head: true,
+            vision: false,
+        };
+        let method = crate::PlannedMethod::DFlash {
+            proposals: 7,
+            widths: crate::DraftWidths::Adaptive,
+        };
+        for layout in [Layout::Rows32, Layout::Mma16, Layout::Rows16] {
+            let load = ModelLoadPlan::derive(
+                &manifest,
+                &definition,
+                selection,
+                layout,
+                method,
+                crate::planning::fixtures::LIMITS,
+            )
+            .unwrap()
+            .with_readout_candidates(&definition)
+            .unwrap();
+            assert!(
+                !load.readout_candidates().is_empty(),
+                "Q8_0 fixture must offer progressive readout candidates on {layout:?}"
+            );
+            let draft_output = load
+                .weights()
+                .find(|w| {
+                    w.role
+                        == WeightRole {
+                            scope: WeightScope::Draft,
+                            kind: WeightKind::DraftOutput,
+                        }
+                })
+                .unwrap_or_else(|| panic!("DraftOutput shortlist planned on {layout:?}"));
+            assert!(draft_output.descriptor.is_shortlist());
+            assert_eq!(draft_output.resident.representation(), "q2g64");
         }
     }
 

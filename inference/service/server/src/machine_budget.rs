@@ -54,14 +54,28 @@ impl MachineBudget {
 
     /// The share of a process for `duty`: the whole quota for serving; for background work all of
     /// it but [`SERVING_RESERVE`], and one CPU on a machine of no more.
+    ///
+    /// Serving may be capped with `MAGNITUDE_INFERENCE_THREADS` (a positive integer, clamped to
+    /// the process quota) so auxiliary pools leave CPUs for other jobs on the host.
     pub fn share(&self, duty: Duty) -> ThreadShare {
         ThreadShare(match duty {
-            Duty::Serving => self.quota,
+            Duty::Serving => serving_share(self.quota),
             Duty::Background => {
                 NonZeroUsize::new(self.quota.get().saturating_sub(SERVING_RESERVE)).unwrap_or(NonZeroUsize::MIN)
             }
         })
     }
+}
+
+fn serving_share(quota: NonZeroUsize) -> NonZeroUsize {
+    let Some(raw) = std::env::var("MAGNITUDE_INFERENCE_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .and_then(NonZeroUsize::new)
+    else {
+        return quota;
+    };
+    NonZeroUsize::new(raw.get().min(quota.get())).unwrap_or(NonZeroUsize::MIN)
 }
 
 #[cfg(test)]
@@ -89,5 +103,16 @@ mod tests {
     #[test]
     fn the_host_serves_on_its_whole_quota() {
         assert_eq!(MachineBudget::host().share(Duty::Serving).get(), seismic::threads::quota());
+    }
+
+    #[test]
+    fn serving_share_honors_magnitude_inference_threads_within_quota() {
+        let quota = NonZeroUsize::new(32).unwrap();
+        let budget = MachineBudget { quota };
+        std::env::set_var("MAGNITUDE_INFERENCE_THREADS", "8");
+        assert_eq!(budget.share(Duty::Serving).get().get(), 8);
+        std::env::set_var("MAGNITUDE_INFERENCE_THREADS", "64");
+        assert_eq!(budget.share(Duty::Serving).get(), quota);
+        std::env::remove_var("MAGNITUDE_INFERENCE_THREADS");
     }
 }

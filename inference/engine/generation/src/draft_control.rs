@@ -2057,6 +2057,13 @@ pub struct DraftController {
     /// probe so `choose` and `seal` (`verify()`) agree by construction.
     probe_verify: Option<usize>,
     switch: SwitchStage,
+    /// Block drafters (DFlash/DSpark) always generate at least this many
+    /// proposals per anchored round when the request has room (`0` disables).
+    block_generate_floor: usize,
+    /// Head block passes the load prepared at these proposal counts
+    /// ([`PlannedMethod::block_widths`]). Neural generate snaps to the
+    /// largest prepared width not above the chosen width.
+    prepared_block_widths: Vec<usize>,
 }
 
 impl DraftController {
@@ -2115,7 +2122,48 @@ impl DraftController {
             sealed_plan: None,
             probe_verify: None,
             switch: SwitchStage::Ready,
+            block_generate_floor: 0,
+            prepared_block_widths: Vec::new(),
         }
+    }
+
+    /// Widths of [`DraftForm::Block`] head passes this load prepared (ascending).
+    pub fn with_prepared_block_widths(mut self, widths: &[u8]) -> Self {
+        self.prepared_block_widths = widths.iter().map(|width| usize::from(*width)).collect();
+        self
+    }
+
+    fn resolved_prepared_block_widths(&self) -> &[usize] {
+        if self.prepared_block_widths.is_empty() {
+            &self.ladder
+        } else {
+            &self.prepared_block_widths
+        }
+    }
+
+    fn snap_prepared_block_width(&self, width: usize) -> usize {
+        self.resolved_prepared_block_widths()
+            .iter()
+            .copied()
+            .filter(|prepared| *prepared <= width)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Snap neural block generate width down to a prepared head pass. Never
+    /// raises a narrow cost-model choice toward [`Self::block_generate_floor`]:
+    /// wide native blocks are only taken when verify/draft economics win.
+    fn finalize_neural_block_width(
+        &self,
+        generated: usize,
+        limit: usize,
+        _anchored: bool,
+        _measuring: bool,
+    ) -> usize {
+        if generated == 0 {
+            return 0;
+        }
+        self.snap_prepared_block_width(generated.min(limit))
     }
 
     /// A controller for a block drafter whose native proposal count
@@ -2132,6 +2180,14 @@ impl DraftController {
             extra.extend((native + 1)..=widest);
         }
         controller.verify_extra = extra;
+        // Neural block passes must land on a width the load prepared for
+        // `DraftForm::Block` ([`PlannedMethod::block_widths`]); lookahead
+        // verify widths past the native block (e.g. 6–7 inside row class 8)
+        // are verify-only, not head block proposal counts.
+        controller.block_generate_floor = draft_ladder(native)
+            .last()
+            .copied()
+            .unwrap_or(native);
         controller
     }
 
@@ -2473,10 +2529,19 @@ impl DraftController {
                 if anchored && choice.generated <= limit =>
             {
                 self.chosen = Some(true);
-                self.choice = choice;
                 self.probe_verify = probe_verify;
-                self.timing.expected = ExpectedLaunch::Draft(choice.generated);
-                return DraftDecision::Neural(choice.generated);
+                let generated = self.finalize_neural_block_width(
+                    choice.generated,
+                    limit,
+                    anchored,
+                    false,
+                );
+                self.choice = RoundChoice {
+                    generated,
+                    ..choice
+                };
+                self.timing.expected = ExpectedLaunch::Draft(generated);
+                return DraftDecision::Neural(generated);
             }
             _ => {}
         }
@@ -2770,11 +2835,14 @@ impl DraftController {
         // A plain decode taken to measure it changes no choice (see
         // [`Self::costs`]).
         let measuring = plain_unsettled || plain_look;
-        let generated = if measuring {
+        let mut generated = if measuring {
             0
         } else {
             knee_probe.or(wider_unsettled).unwrap_or(generated)
         };
+        if generated > 0 {
+            generated = self.finalize_neural_block_width(generated, limit, anchored, measuring);
+        }
         let debug_transition = if !measuring && self.chosen != Some(generated > 0) {
             Some((
                 costs.verify(costs.sequences.max(1)),

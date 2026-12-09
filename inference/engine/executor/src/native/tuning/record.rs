@@ -204,6 +204,32 @@ impl StoredChoice {
         reached_within(self.stop, self.budget_ms, budget)
     }
 
+    /// Whether a settled stored record may be served on a later load without
+    /// searching the unit again (see [`crate::native::tuning::Tuner::stored`]).
+    pub(crate) fn reusable_on_load(&self, budget: std::time::Duration, demanded: bool) -> bool {
+        if !self.settled || !(self.demanded || !demanded) || !self.searched_within(budget) {
+            return false;
+        }
+        match self.stop {
+            Some(SearchStop::Expired) => self.expired_promoted_choice_is_reusable(),
+            _ => self.chosen.promoted || self.measured > 0,
+        }
+    }
+
+    /// An expired search's stored choice is reusable only when promotion came
+    /// from a measured candidate, not from serving the canonical default after
+    /// the budget ran out ([`TuningDisposition::CanonicalFallback`]).
+    fn expired_promoted_choice_is_reusable(&self) -> bool {
+        if matches!(
+            self.disposition,
+            TuningDisposition::CanonicalFallback { .. }
+                | TuningDisposition::ReferenceFallback { .. }
+        ) {
+            return false;
+        }
+        self.chosen.measured.is_some()
+    }
+
     /// The choice as a search publishes it before its optional work stops:
     /// a later search of the unit searches it again.
     pub(crate) fn provisional(self) -> Self {
@@ -258,5 +284,95 @@ pub(crate) fn reached_within(stop: Option<SearchStop>, searched_ms: u64, budget:
         Some(SearchStop::NoRoom) => false,
         Some(SearchStop::Expired) => u128::from(searched_ms) >= budget.as_millis(),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod reusable_on_load_tests {
+    use super::{ChosenEvidence, StoredChoice};
+    use seismic::{Configuration, NumericalRequirement, SearchStop, TuningDisposition};
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    fn expired_settled_choice(
+        disposition: TuningDisposition,
+        promoted: bool,
+        measured: usize,
+        chosen_measured: bool,
+    ) -> StoredChoice {
+        StoredChoice {
+            overall: Configuration {
+                statics: BTreeMap::new(),
+                params: BTreeMap::new(),
+                launches: Vec::new(),
+            },
+            disposition,
+            requirement: NumericalRequirement::BitExact,
+            stop: Some(SearchStop::Expired),
+            coverage: None,
+            measured,
+            excluded: 0,
+            rejections: 1,
+            first_rejection: Some("refused".into()),
+            chosen: ChosenEvidence {
+                excluded: false,
+                measured: chosen_measured.then(|| super::MeasuredChoice {
+                    violation: None,
+                    observed: vec!["p0".into()],
+                }),
+                promoted,
+            },
+            settled: true,
+            budget_ms: 60_000,
+            demanded: false,
+        }
+    }
+
+    #[test]
+    fn expired_non_promoted_stored_choice_is_not_reusable_on_load() {
+        let choice = expired_settled_choice(
+            TuningDisposition::CanonicalFallback {
+                artifact: "default".into(),
+            },
+            false,
+            0,
+            false,
+        );
+        assert!(!choice.reusable_on_load(Duration::from_secs(60), false));
+    }
+
+    #[test]
+    fn expired_promoted_canonical_fallback_is_not_reusable_on_load() {
+        let choice = expired_settled_choice(
+            TuningDisposition::CanonicalFallback {
+                artifact: "default".into(),
+            },
+            true,
+            1,
+            false,
+        );
+        assert!(!choice.reusable_on_load(Duration::from_secs(60), false));
+    }
+
+    #[test]
+    fn expired_qualified_measured_stored_choice_is_reusable_on_load() {
+        let choice = expired_settled_choice(
+            TuningDisposition::QualifiedCandidate,
+            false,
+            1,
+            true,
+        );
+        assert!(choice.reusable_on_load(Duration::from_secs(60), false));
+    }
+
+    #[test]
+    fn expired_qualified_without_measured_evidence_is_not_reusable_on_load() {
+        let choice = expired_settled_choice(
+            TuningDisposition::QualifiedCandidate,
+            true,
+            1,
+            false,
+        );
+        assert!(!choice.reusable_on_load(Duration::from_secs(60), false));
     }
 }

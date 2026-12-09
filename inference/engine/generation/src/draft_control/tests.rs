@@ -3863,6 +3863,85 @@ fn verify_widths_retains_native_and_tail_widths_in_top_row_class() {
     assert_eq!(ctrl15.verify_widths(15, true), vec![0, 1, 3, 7, 15]);
 }
 
+#[test]
+fn block_draft_snap_caps_unprepared_width_without_raising_narrow_choice() {
+    use super::DraftDecision;
+    let load = Arc::new(DraftLoad::default());
+    let mut ctrl = DraftController::with_lookahead_tail(5, 7, load)
+        .with_prepared_block_widths(&[1, 3, 5]);
+    assert_eq!(
+        ctrl.generate_with_pld(7, 128, true, 0),
+        DraftDecision::Neural(5),
+        "unsnapped widths above the prepared ladder must snap down"
+    );
+    let mut narrow = DraftController::with_lookahead_tail(5, 7, Arc::new(DraftLoad::default()))
+        .with_prepared_block_widths(&[1, 3, 5]);
+    assert_eq!(
+        narrow.generate_with_pld(1, 128, true, 0),
+        DraftDecision::Neural(1),
+        "prepared snap must not raise a width-1 choice toward the native block floor"
+    );
+}
+
+/// Load-to-decode contract: adaptive block heads only admit proposal counts
+/// in the execution policy's [`magnitude_executor::PlannedMethod::block_widths`].
+#[test]
+fn block_lookahead_neural_generate_matches_prepared_block_widths() {
+    use magnitude_executor::draft_ladder;
+
+    let prepared = draft_ladder(5);
+    let load = Arc::new(DraftLoad::default());
+    let mut ctrl = DraftController::with_lookahead_tail(5, 7, load)
+        .with_prepared_block_widths(&[1, 3, 5]);
+    let generated = match ctrl.generate_with_pld(7, 128, true, 0) {
+        super::DraftDecision::Neural(width) => width,
+        other => panic!("expected a neural block width, got {other:?}"),
+    };
+    assert!(
+        prepared.contains(&generated),
+        "generated width {generated} must be one of the load's prepared block widths {prepared:?}"
+    );
+    assert_eq!(generated, 5);
+}
+
+#[test]
+fn block_draft_snaps_proposal_limit_tail_to_prepared_block_widths() {
+    use crate::RoundState;
+
+    let prepared = [1_u8, 3, 7];
+    for remaining in 2..=8 {
+        let limit = RoundState::proposal_limit(7, remaining, remaining, false);
+        if limit == 0 {
+            continue;
+        }
+        let load = Arc::new(DraftLoad::default());
+        let mut ctrl = DraftController::with_lookahead_tail(7, 7, load)
+            .with_prepared_block_widths(&prepared);
+        let width = match ctrl.generate_with_pld(limit, 64, true, 0) {
+            super::DraftDecision::Neural(width) => width,
+            super::DraftDecision::Plain => 0,
+            other => panic!("remaining={remaining} limit={limit} got {other:?}"),
+        };
+        if width > 0 {
+            assert!(
+                prepared.contains(&(width as u8)),
+                "remaining={remaining} limit={limit} generated={width} not in {prepared:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn block_drafter_snaps_to_widest_prepared_width_on_full_native_block() {
+    let load = Arc::new(DraftLoad::default());
+    let mut ctrl = DraftController::with_lookahead_tail(7, 7, load).with_prepared_block_widths(&[1, 3, 7]);
+    let generated = match ctrl.generate_with_pld(7, 128, true, 0) {
+        super::DraftDecision::Neural(width) => width,
+        other => panic!("expected neural width, got {other:?}"),
+    };
+    assert_eq!(generated, 7);
+}
+
 /// Regression for Sparky `25bbb4` B1: when `choose()` triggers a `look` at
 /// `generated = 7` while `verify(8)` is still unproven (e.g. only 1 cold sample
 /// at round 1) and a pessimistic prior makes `v = 3` look faster, `verify()`

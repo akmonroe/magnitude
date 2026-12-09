@@ -249,6 +249,42 @@ fn closes_prompt(round: &Round, operations: &[Operation]) -> bool {
     position + tokens.len() == member.state.generation().prompt().len()
 }
 
+/// Decode-round selection: keep every non-drafting request and at most
+/// `max_drafting_slots` drafting ones in scheduler order.
+pub(crate) fn cap_drafting_requests_in_decode_round<T>(
+    requests: Vec<T>,
+    max_drafting_slots: usize,
+    drafting: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let mut drafting_kept = 0usize;
+    requests
+        .into_iter()
+        .filter(|item| {
+            if drafting(item) {
+                if drafting_kept < max_drafting_slots {
+                    drafting_kept += 1;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
+/// Row budget passed to [`magnitude_generation::share_rows`] for a decode
+/// launch: never above the load's selection bound.
+pub(crate) fn shared_verify_row_budget(
+    decode_token_budget: usize,
+    drafted_requests: usize,
+    total_requests: usize,
+    selection_bound: usize,
+) -> usize {
+    (decode_token_budget * drafted_requests / total_requests.max(1)).min(selection_bound)
+}
+
 /// The selection bound `operations` spend: every selected target row, and one
 /// per drafting request.
 fn selection_charge(operations: &[Operation]) -> usize {
@@ -3102,7 +3138,7 @@ impl<F: ProgramFamily> Service<F> {
                 .requests()
                 .first()
                 .is_some_and(|id| chained(&self.requests[id].state));
-        let requests = selection
+        let mut requests = selection
             .requests()
             .iter()
             .copied()
@@ -3111,6 +3147,14 @@ impl<F: ProgramFamily> Service<F> {
                     || chained(&self.requests[id].state) == chaining
             })
             .collect::<Vec<_>>();
+        // A load stepped down for a bank (`with_decode_rows_cap`) may admit only
+        // one drafting request per launch while several decode together.
+        if matches!(selection.phase(), Phase::Decode) {
+            let max_drafting = self.domain.execution_limits().max_drafting_slots;
+            requests = cap_drafting_requests_in_decode_round(requests, max_drafting, |id| {
+                self.requests[id].state.generation().draft_outlook().is_some()
+            });
+        }
         // Requests take rows from one phase-wide token budget in selection
         // order. Additional ready requests wait for the next round.
         let budget = match selection.phase() {
@@ -3122,7 +3166,8 @@ impl<F: ProgramFamily> Service<F> {
         // requests together stay within the selection bound. Every such
         // charge also takes a row from the decode budget, so only a prefill
         // round finishing more prompts than the bound meets it.
-        let mut launch = Launch::new(self.scheduler.limits().selection_bound());
+        let selection_bound = self.scheduler.limits().selection_bound();
+        let mut launch = Launch::new(selection_bound);
         // Guessed rows, where every request decodes in front passes, in the
         // form and as many and as deep as the domain grants (`FrontRows`): a
         // claim of the pass queued behind the last, or one the host builds
@@ -3155,10 +3200,8 @@ impl<F: ProgramFamily> Service<F> {
             .iter()
             .map(|(_, outlook)| outlook.clone())
             .collect::<Vec<_>>();
-        let shares = magnitude_generation::share_rows(
-            &outlooks,
-            budget * drafted.len() / requests.len().max(1),
-        )
+        let share_row_budget = shared_verify_row_budget(budget, drafted.len(), requests.len(), selection_bound);
+        let shares = magnitude_generation::share_rows(&outlooks, share_row_budget)
         .map(|shares| {
             drafted
                 .iter()
@@ -3245,11 +3288,17 @@ impl<F: ProgramFamily> Service<F> {
             self.scheduler.completed(selection, 0);
             return Ok(Selected::Retry);
         }
+        let limits = self.domain.execution_limits();
         Ok(Selected::Round(Round {
             selection,
             started: self.now,
             members: launch.members,
-            groups: group(&self.domain, launch.operations).into_iter().collect(),
+            groups: crate::domain::split_groups_by_selection_limits(
+                group(&self.domain, launch.operations),
+                limits.max_drafting_slots,
+                limits.max_selected_rows,
+            )
+            .into(),
         }))
     }
 
@@ -3813,6 +3862,16 @@ impl<F: ProgramFamily> Service<F> {
             Err(DomainError::Capacity(_)) if pending || self.others_stand(&group_) => {
                 let _ = self.domain.close_unchained_group();
                 Ok(Provisioned::Short(group_, Wait { at: self.epoch, on: WaitsOn::Memory }))
+            }
+            Err(DomainError::Input(ref message))
+                if message.contains("selection bound") && group_.operations().len() >= 2 =>
+            {
+                let _ = self.domain.close_unchained_group();
+                group_ = match group_.split_last() {
+                    Ok((leading, trailing)) => return Ok(Provisioned::Split(leading, trailing)),
+                    Err(whole) => whole,
+                };
+                Ok(Provisioned::Refused(group_, refused_alone(DomainError::Input(message.clone()))))
             }
             Err(error @ (DomainError::Capacity(_) | DomainError::Input(_))) => {
                 let _ = self.domain.close_unchained_group();
@@ -4925,6 +4984,25 @@ fn combine_yielded(evicted_prefixes: bool, yielded: Yielded) -> Yielded {
     match (evicted_prefixes, yielded) {
         (true, Yielded::Nothing) => Yielded::Released { released: 0, returned: 0 },
         (_, yielded) => yielded,
+    }
+}
+
+#[cfg(test)]
+mod decode_round_selection_tests {
+    use super::{cap_drafting_requests_in_decode_round, shared_verify_row_budget};
+
+    #[test]
+    fn cap_drafting_requests_in_decode_round_respects_max_drafting_slots() {
+        let ids = vec![10u64, 11, 12, 13];
+        let capped = cap_drafting_requests_in_decode_round(ids, 1, |id| id % 2 == 1);
+        assert_eq!(capped, vec![10, 11, 12]);
+    }
+
+    #[test]
+    fn shared_verify_row_budget_clamps_to_selection_bound() {
+        assert_eq!(shared_verify_row_budget(32, 2, 2, 8), 8);
+        assert_eq!(shared_verify_row_budget(16, 2, 2, 32), 16);
+        assert_eq!(shared_verify_row_budget(32, 1, 2, 8), 8);
     }
 }
 

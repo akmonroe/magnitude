@@ -83,6 +83,78 @@ pub fn group<F: ProgramFamily>(
     groups
 }
 
+/// Split coalesced groups so each launch obeys [`ResourceLimits`]: at most
+/// `max_drafting_slots` drafting head requests per head launch, and at most
+/// `max_selected_rows` selected target rows per target launch.
+pub fn split_groups_by_selection_limits(
+    groups: Vec<OperationGroup>,
+    max_drafting_slots: usize,
+    max_selected_rows: usize,
+) -> Vec<OperationGroup> {
+    let mut split = Vec::new();
+    for group in groups {
+        match group.lane() {
+            DomainLane::Head => split.extend(split_head_group(group, max_drafting_slots)),
+            DomainLane::Target => split.extend(split_target_group(group, max_selected_rows)),
+            DomainLane::Encoder => split.push(group),
+        }
+    }
+    split
+}
+
+fn head_is_drafting(operation: &Operation) -> bool {
+    matches!(operation, Operation::Head { proposals, .. } if !proposals.is_empty())
+}
+
+fn split_head_group(group: OperationGroup, max_drafting_slots: usize) -> Vec<OperationGroup> {
+    let lane = group.lane();
+    let mut out = Vec::new();
+    let mut current = Vec::new();
+    let mut drafting = 0usize;
+    for operation in group.into_operations() {
+        if head_is_drafting(&operation) && drafting >= max_drafting_slots && !current.is_empty() {
+            out.push(OperationGroup {
+                lane,
+                operations: current,
+            });
+            current = Vec::new();
+            drafting = 0;
+        }
+        if head_is_drafting(&operation) {
+            drafting += 1;
+        }
+        current.push(operation);
+    }
+    if !current.is_empty() {
+        out.push(OperationGroup { lane, operations: current });
+    }
+    out
+}
+
+fn split_target_group(group: OperationGroup, max_selected_rows: usize) -> Vec<OperationGroup> {
+    let lane = group.lane();
+    let mut out = Vec::new();
+    let mut current = Vec::new();
+    let mut selected = 0usize;
+    for operation in group.into_operations() {
+        let rows = operation.selected_rows();
+        if selected + rows > max_selected_rows && !current.is_empty() {
+            out.push(OperationGroup {
+                lane,
+                operations: current,
+            });
+            current = Vec::new();
+            selected = 0;
+        }
+        selected += rows;
+        current.push(operation);
+    }
+    if !current.is_empty() {
+        out.push(OperationGroup { lane, operations: current });
+    }
+    out
+}
+
 pub enum DomainFlight<F: ProgramFamily = NativeFamily> {
     Target(TargetFlight<F>),
     Head(HeadFlight<F>),
@@ -267,5 +339,59 @@ mod tests {
             vec![RequestId(3)]
         );
         assert!(trailing.split_last().is_err());
+    }
+
+    #[test]
+    fn split_groups_enforces_drafting_slots_and_selected_rows_for_weight_cap() {
+        let select = magnitude_executor::SelectSpec {
+            sampling: magnitude_executor::Sampling::Greedy,
+            seed: 0,
+            position: 0,
+            domain: 0,
+            mask: None,
+            shaping: magnitude_executor::Shaping::default(),
+            history: None,
+        };
+        let drafting_head = |id: u64| Operation::Head {
+            request: RequestId(id),
+            phase: magnitude_executor::HeadPhase::Generation,
+            tokens: vec![TokenId(1)],
+            conditioning: magnitude_executor::FeatureRows::new(vec![0u8; 4].into(), 1)
+                .unwrap()
+                .into(),
+            position: 1,
+            proposals: vec![select.clone()],
+            form: magnitude_executor::DraftForm::Block,
+        };
+        let verify_forward = |id: u64, proposals: usize| Operation::Forward {
+            request: RequestId(id),
+            kind: WorkKind::Verify,
+            tokens: (0..proposals).map(|t| TokenId(t as u32)).collect(),
+            position: 0,
+            conditioning: None,
+            demand: Demand::NONE,
+            select: vec![select.clone(); proposals],
+            committed: 1,
+            prime: None,
+            front: Vec::new(),
+            chain: None,
+        };
+        let head_group = OperationGroup {
+            lane: DomainLane::Head,
+            operations: vec![drafting_head(1), drafting_head(2)],
+        };
+        let head_splits = split_groups_by_selection_limits(vec![head_group], 1, 8);
+        assert_eq!(head_splits.len(), 2);
+        assert_eq!(head_splits[0].operations().len(), 1);
+        assert_eq!(head_splits[1].operations().len(), 1);
+
+        let target_group = OperationGroup {
+            lane: DomainLane::Target,
+            operations: vec![verify_forward(1, 8), verify_forward(2, 8)],
+        };
+        let target_splits = split_groups_by_selection_limits(vec![target_group], 1, 8);
+        assert_eq!(target_splits.len(), 2);
+        assert_eq!(target_splits[0].operations().iter().map(Operation::selected_rows).sum::<usize>(), 8);
+        assert_eq!(target_splits[1].operations().iter().map(Operation::selected_rows).sum::<usize>(), 8);
     }
 }
