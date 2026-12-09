@@ -4845,7 +4845,7 @@ fn block_head_requirements_reject_unprepared_draft_width() {
 
     let (definition, manifest) = separate_draft_fixture(true);
     let method = PlannedMethod::DFlash {
-        proposals: 5,
+        proposals: 3,
         widths: DraftWidths::Adaptive,
     };
     let (domain, _bindings) = fixture_over(
@@ -4859,18 +4859,18 @@ fn block_head_requirements_reject_unprepared_draft_width() {
     );
     assert_eq!(
         domain.execution.policy().method().block_widths(),
-        vec![1, 3, 5],
+        vec![1, 3],
         "fixture must match a capped block-drafter load"
     );
 
     let err = domain
-        .requirements(&[block_head(7)])
-        .expect_err("seven proposals are not prepared when the load caps at five");
+        .requirements(&[block_head(5)])
+        .expect_err("five proposals are not prepared when the load caps at three");
     assert!(
         err.to_string().contains("draft width was not prepared"),
         "unexpected error: {err}"
     );
 
-    domain.requirements(&[block_head(5)]).unwrap();
     domain.requirements(&[block_head(3)]).unwrap();
+    domain.requirements(&[block_head(1)]).unwrap();
 }

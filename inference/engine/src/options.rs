@@ -368,16 +368,30 @@ impl ResolvedModelPolicy {
         fronts: bool,
         max_verify: usize,
     ) -> Result<Arc<dyn Method>, String> {
-        self.factory_for_domain(artifact_identity, fronts, max_verify, None)
+        self.factory_for_domain(
+            artifact_identity,
+            fronts,
+            Self::prepared_method_from_verify_limit(max_verify),
+            None,
+        )
+    }
+
+    fn prepared_method_from_verify_limit(max_verify: usize) -> magnitude_executor::PlannedMethod {
+        let cap = max_verify.min(usize::from(u8::MAX)) as u8;
+        magnitude_executor::PlannedMethod::DFlash {
+            proposals: cap,
+            widths: magnitude_executor::DraftWidths::Adaptive,
+        }
     }
 
     pub fn factory_for_domain(
         &self,
         artifact_identity: &str,
         fronts: bool,
-        max_verify: usize,
+        prepared: magnitude_executor::PlannedMethod,
         defer_prefill_priming: Option<usize>,
     ) -> Result<Arc<dyn Method>, String> {
+        let max_verify = prepared.draft_rows();
         if fronts {
             let ResolvedMethod::Mtp { history, .. } = self.method else {
                 return Err("a load fronts only through its MTP head".into());
@@ -397,7 +411,8 @@ impl ResolvedModelPolicy {
             }
             (ResolvedMethod::DFlash { .. }, Some(policy)) => {
                 let proposals = self.method.proposals();
-                let mut method = DFlash::new(artifact_identity, proposals)?;
+                let mut method = DFlash::new(artifact_identity, proposals)?
+                    .with_prepared_block_widths(prepared.block_widths());
                 if let Some(chunk) = defer_prefill_priming {
                     method = method.with_deferred_prefill_priming(chunk);
                 }
@@ -429,8 +444,8 @@ impl ResolvedModelPolicy {
         &self,
         prepared: magnitude_executor::PlannedMethod,
     ) -> Self {
-        let cap_usize = prepared.draft_rows().min(usize::from(u8::MAX));
-        let cap = cap_usize as u8;
+        let cap = prepared.widest();
+        let cap_usize = usize::from(cap);
         let method = self.method.capped_to(cap);
         let draft_policy = self.draft_policy.map(|policy| match policy {
             DraftPolicy::Adaptive => DraftPolicy::Adaptive,
@@ -1836,6 +1851,24 @@ pub(crate) mod tests {
             }))
         );
         assert!(stepped.factory("test-artifact", false).is_ok());
+
+        let widened = base.capped_to_execution_method(PlannedMethod::DFlash {
+            proposals: 5,
+            widths: DraftWidths::AdaptiveWidened { max_verify: 15 },
+        });
+        assert_eq!(widened.method, ResolvedMethod::DFlash { proposals: 5 });
+        let method = widened
+            .factory_for_domain(
+                "test-artifact",
+                false,
+                PlannedMethod::DFlash {
+                    proposals: 5,
+                    widths: DraftWidths::AdaptiveWidened { max_verify: 15 },
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(method.proposals(), 5);
 
         let mtp_fronting = ResolvedModelPolicy {
             draft_policy: Some(DraftPolicy::Fixed(DraftBudget {

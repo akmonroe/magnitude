@@ -13,7 +13,7 @@ use crate::{
     DraftBudget, DraftLoad, Method, MethodCheckpoint, MethodChoice, MethodRequirements,
     MethodState,
 };
-use magnitude_executor::{Demand, StreamedVerifyPrior};
+use magnitude_executor::{draft_ladder, Demand, StreamedVerifyPrior};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -24,6 +24,7 @@ pub struct DFlash {
     budget: DraftBudget,
     adaptive: Option<Arc<DraftLoad>>,
     defer_prefill_priming: Option<usize>,
+    prepared_block_widths: Vec<u8>,
 }
 
 impl DFlash {
@@ -42,7 +43,17 @@ impl DFlash {
             },
             adaptive: None,
             defer_prefill_priming: None,
+            prepared_block_widths: draft_ladder(proposals)
+                .into_iter()
+                .map(|width| width as u8)
+                .collect(),
         })
+    }
+
+    /// Head block widths the loaded executor domain prepared ([`magnitude_executor::PlannedMethod::block_widths`]).
+    pub fn with_prepared_block_widths(mut self, widths: Vec<u8>) -> Self {
+        self.prepared_block_widths = widths;
+        self
     }
     /// Defer prompt-chunk drafter priming until target prefill completes,
     /// accumulating host feature rows across chunks and flushing in batches of
@@ -124,6 +135,7 @@ impl Method for DFlash {
             self.budget,
             self.adaptive.clone(),
             self.defer_prefill_priming,
+            &self.prepared_block_widths,
             checkpoint,
         )?))
     }

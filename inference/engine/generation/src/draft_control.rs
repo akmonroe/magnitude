@@ -2060,6 +2060,10 @@ pub struct DraftController {
     /// Block drafters (DFlash/DSpark) always generate at least this many
     /// proposals per anchored round when the request has room (`0` disables).
     block_generate_floor: usize,
+    /// Head block passes the load prepared at these proposal counts
+    /// ([`PlannedMethod::block_widths`]). Neural generate snaps to the
+    /// largest prepared width not above the chosen width.
+    prepared_block_widths: Vec<usize>,
 }
 
 impl DraftController {
@@ -2119,7 +2123,26 @@ impl DraftController {
             probe_verify: None,
             switch: SwitchStage::Ready,
             block_generate_floor: 0,
+            prepared_block_widths: Vec::new(),
         }
+    }
+
+    /// Widths of [`DraftForm::Block`] head passes this load prepared (ascending).
+    pub fn with_prepared_block_widths(mut self, widths: &[u8]) -> Self {
+        self.prepared_block_widths = widths.iter().map(|width| usize::from(*width)).collect();
+        self
+    }
+
+    fn snap_prepared_block_width(&self, width: usize) -> usize {
+        if self.prepared_block_widths.is_empty() {
+            return width;
+        }
+        self.prepared_block_widths
+            .iter()
+            .copied()
+            .filter(|prepared| *prepared <= width)
+            .max()
+            .unwrap_or(0)
     }
 
     /// A controller for a block drafter whose native proposal count
@@ -2787,7 +2810,14 @@ impl DraftController {
         } else {
             knee_probe.or(wider_unsettled).unwrap_or(generated)
         };
-        if anchored && !measuring && self.block_generate_floor > 0 {
+        if generated > 0 && !self.prepared_block_widths.is_empty() {
+            generated = self.snap_prepared_block_width(generated.min(limit));
+            if anchored && !measuring && self.block_generate_floor > 0 {
+                let floor = self.snap_prepared_block_width(self.block_generate_floor.min(limit));
+                generated = generated.max(floor);
+                generated = self.snap_prepared_block_width(generated.min(limit));
+            }
+        } else if anchored && !measuring && self.block_generate_floor > 0 {
             generated = generated.max(self.block_generate_floor.min(limit));
         }
         let debug_transition = if !measuring && self.chosen != Some(generated > 0) {

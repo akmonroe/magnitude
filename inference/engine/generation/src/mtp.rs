@@ -40,9 +40,9 @@ use crate::{
 };
 use crate::{front::FrontState, DraftHistory, DraftRoundState};
 use magnitude_executor::{
-    Demand, DraftForm, FeatureReader, FeatureRef, FeatureRows, FeatureSpan, HeadFeatures, HeadPhase,
-    LaunchDuration, Guess, GuessKind, Operation, Outcome, RequestId, SelectSpec, Selected,
-    StreamedVerifyPrior, TokenId,
+    draft_ladder, Demand, DraftForm, FeatureReader, FeatureRef, FeatureRows, FeatureSpan,
+    HeadFeatures, HeadPhase, LaunchDuration, Guess, GuessKind, Operation, Outcome, RequestId,
+    SelectSpec, Selected, StreamedVerifyPrior, TokenId,
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -174,6 +174,7 @@ impl Method for Mtp {
             self.budget,
             self.adaptive.clone(),
             self.defer_prefill_priming,
+            &[],
             checkpoint,
         )?))
     }
@@ -737,6 +738,7 @@ impl DrafterState {
         budget: DraftBudget,
         adaptive: Option<Arc<DraftLoad>>,
         defer_prefill_priming: Option<usize>,
+        prepared_block_widths: &[u8],
         checkpoint: Option<&MethodCheckpoint>,
     ) -> Result<Self, String> {
         let checkpoint = match checkpoint {
@@ -781,12 +783,26 @@ impl DrafterState {
         let width = match adaptive {
             Some(load) => WidthPolicy::Adaptive(match drafter {
                 Drafter::DFlash if proposals >= 4 => {
+                    let ladder_top = draft_ladder(proposals)
+                        .last()
+                        .copied()
+                        .unwrap_or(proposals);
                     let top_class = (proposals + 1).next_power_of_two();
-                    let native = ((top_class / 2) + 1).min(proposals);
-                    DraftController::with_lookahead_tail(native, proposals, load)
+                    let split_native = ((top_class / 2) + 1).min(proposals);
+                    // A full trained block (e.g. MaskSlots `block_size = 8` → 7
+                    // proposals) drafts at `ladder_top`; narrower spines (e.g.
+                    // DSpark 5 inside verify row class 8) use `split_native`.
+                    let native = if ladder_top == proposals && split_native < proposals {
+                        proposals
+                    } else {
+                        split_native
+                    };
+                    DraftController::with_lookahead_tail(native.min(proposals), proposals, load)
+                        .with_prepared_block_widths(prepared_block_widths)
                         .with_verify_limit(max_verify_proposals)
                 }
                 _ => DraftController::new(proposals, load)
+                    .with_prepared_block_widths(prepared_block_widths)
                     .with_verify_limit(max_verify_proposals),
             }),
             None => WidthPolicy::Fixed(budget),

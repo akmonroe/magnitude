@@ -3867,7 +3867,8 @@ fn verify_widths_retains_native_and_tail_widths_in_top_row_class() {
 fn block_drafter_generate_floor_uses_full_block_width() {
     use super::DraftDecision;
     let load = Arc::new(DraftLoad::default());
-    let mut ctrl = DraftController::with_lookahead_tail(5, 7, load);
+    let mut ctrl = DraftController::with_lookahead_tail(5, 7, load)
+        .with_prepared_block_widths(&[1, 3, 5]);
     assert_eq!(
         ctrl.generate_with_pld(7, 128, true, 0),
         DraftDecision::Neural(5),
@@ -3883,7 +3884,8 @@ fn block_lookahead_neural_generate_matches_prepared_block_widths() {
 
     let prepared = draft_ladder(5);
     let load = Arc::new(DraftLoad::default());
-    let mut ctrl = DraftController::with_lookahead_tail(5, 7, load);
+    let mut ctrl = DraftController::with_lookahead_tail(5, 7, load)
+        .with_prepared_block_widths(&[1, 3, 5]);
     let generated = match ctrl.generate_with_pld(7, 128, true, 0) {
         super::DraftDecision::Neural(width) => width,
         other => panic!("expected a neural block width, got {other:?}"),
@@ -3893,6 +3895,17 @@ fn block_lookahead_neural_generate_matches_prepared_block_widths() {
         "generated width {generated} must be one of the load's prepared block widths {prepared:?}"
     );
     assert_eq!(generated, 5);
+}
+
+#[test]
+fn block_drafter_snaps_to_widest_prepared_width_on_full_native_block() {
+    let load = Arc::new(DraftLoad::default());
+    let mut ctrl = DraftController::with_lookahead_tail(7, 7, load).with_prepared_block_widths(&[1, 3, 7]);
+    let generated = match ctrl.generate_with_pld(7, 128, true, 0) {
+        super::DraftDecision::Neural(width) => width,
+        other => panic!("expected neural width, got {other:?}"),
+    };
+    assert_eq!(generated, 7);
 }
 
 /// Regression for Sparky `25bbb4` B1: when `choose()` triggers a `look` at
