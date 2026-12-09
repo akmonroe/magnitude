@@ -3870,9 +3870,29 @@ fn block_drafter_generate_floor_uses_full_block_width() {
     let mut ctrl = DraftController::with_lookahead_tail(5, 7, load);
     assert_eq!(
         ctrl.generate_with_pld(7, 128, true, 0),
-        DraftDecision::Neural(7),
-        "block drafters must generate the full native block when anchored"
+        DraftDecision::Neural(5),
+        "block drafters must generate the full native block width prepared for head passes"
     );
+}
+
+/// Load-to-decode contract: adaptive block heads only admit proposal counts
+/// in the execution policy's [`magnitude_executor::PlannedMethod::block_widths`].
+#[test]
+fn block_lookahead_neural_generate_matches_prepared_block_widths() {
+    use magnitude_executor::draft_ladder;
+
+    let prepared = draft_ladder(5);
+    let load = Arc::new(DraftLoad::default());
+    let mut ctrl = DraftController::with_lookahead_tail(5, 7, load);
+    let generated = match ctrl.generate_with_pld(7, 128, true, 0) {
+        super::DraftDecision::Neural(width) => width,
+        other => panic!("expected a neural block width, got {other:?}"),
+    };
+    assert!(
+        prepared.contains(&generated),
+        "generated width {generated} must be one of the load's prepared block widths {prepared:?}"
+    );
+    assert_eq!(generated, 5);
 }
 
 /// Regression for Sparky `25bbb4` B1: when `choose()` triggers a `look` at

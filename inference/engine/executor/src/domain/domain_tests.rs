@@ -4813,3 +4813,64 @@ fn parked_drafter_restore_reclaims_bank_or_preserves_parked_for_target_only_deco
     drop(domain);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// A block drafter head may only reserve proposal counts prepared on the load
+/// ([`crate::PlannedMethod::block_widths`]); wider lookahead verify widths
+/// are not head block passes.
+#[test]
+fn block_head_requirements_reject_unprepared_draft_width() {
+    use crate::planning::fixtures::separate_draft_fixture;
+    use crate::{DraftWidths, PlannedMethod};
+
+    let select = SelectSpec {
+        sampling: crate::Sampling::Greedy,
+        seed: 0,
+        position: 0,
+        domain: 0,
+        mask: None,
+        shaping: crate::Shaping::default(),
+        history: None,
+    };
+    let block_head = |proposals: usize| Operation::Head {
+        request: RequestId(1),
+        phase: crate::HeadPhase::Generation,
+        tokens: vec![crate::TokenId(1)],
+        conditioning: crate::FeatureRows::new(vec![0u8; 4].into(), 1)
+            .unwrap()
+            .into(),
+        position: 1,
+        proposals: vec![select.clone(); proposals],
+        form: crate::DraftForm::Block,
+    };
+
+    let (definition, manifest) = separate_draft_fixture(true);
+    let method = PlannedMethod::DFlash {
+        proposals: 5,
+        widths: DraftWidths::Adaptive,
+    };
+    let (domain, _bindings) = fixture_over(
+        definition,
+        manifest,
+        limits(8, 1, false),
+        method,
+        None,
+        false,
+        platform::DeviceRequest::Backend(seismic::BackendName::Cpu),
+    );
+    assert_eq!(
+        domain.execution.policy().method().block_widths(),
+        vec![1, 3, 5],
+        "fixture must match a capped block-drafter load"
+    );
+
+    let err = domain
+        .requirements(&[block_head(7)])
+        .expect_err("seven proposals are not prepared when the load caps at five");
+    assert!(
+        err.to_string().contains("draft width was not prepared"),
+        "unexpected error: {err}"
+    );
+
+    domain.requirements(&[block_head(5)]).unwrap();
+    domain.requirements(&[block_head(3)]).unwrap();
+}

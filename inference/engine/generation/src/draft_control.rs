@@ -2136,7 +2136,14 @@ impl DraftController {
             extra.extend((native + 1)..=widest);
         }
         controller.verify_extra = extra;
-        controller.block_generate_floor = widest;
+        // Neural block passes must land on a width the load prepared for
+        // `DraftForm::Block` ([`PlannedMethod::block_widths`]); lookahead
+        // verify widths past the native block (e.g. 6–7 inside row class 8)
+        // are verify-only, not head block proposal counts.
+        controller.block_generate_floor = draft_ladder(native)
+            .last()
+            .copied()
+            .unwrap_or(native);
         controller
     }
 
