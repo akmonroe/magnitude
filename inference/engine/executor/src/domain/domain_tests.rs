@@ -4838,7 +4838,7 @@ fn block_head_requirements_reject_unprepared_draft_width() {
         conditioning: crate::FeatureRows::new(vec![0u8; 4].into(), 1)
             .unwrap()
             .into(),
-        position: 1,
+        position: 0,
         proposals: vec![select.clone(); proposals],
         form: crate::DraftForm::Block,
     };
@@ -4854,7 +4854,7 @@ fn block_head_requirements_reject_unprepared_draft_width() {
         proposals: 3,
         widths: DraftWidths::Adaptive,
     };
-    let (domain, _bindings) = fixture_over(
+    let (mut domain, mut bindings) = fixture_over(
         definition,
         manifest,
         limits(8, 1, false),
@@ -4863,6 +4863,9 @@ fn block_head_requirements_reject_unprepared_draft_width() {
         false,
         platform::DeviceRequest::Backend(seismic::BackendName::Cpu),
     );
+    let request = RequestId(1);
+    measure_load(&mut domain, &mut bindings);
+    open(&mut domain, &mut bindings, request);
     assert_eq!(
         domain.execution.policy().method().block_widths(),
         vec![1, 3],
