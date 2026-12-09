@@ -3864,7 +3864,7 @@ fn verify_widths_retains_native_and_tail_widths_in_top_row_class() {
 }
 
 #[test]
-fn block_drafter_generate_floor_uses_full_block_width() {
+fn block_draft_snap_caps_unprepared_width_without_raising_narrow_choice() {
     use super::DraftDecision;
     let load = Arc::new(DraftLoad::default());
     let mut ctrl = DraftController::with_lookahead_tail(5, 7, load)
@@ -3872,7 +3872,14 @@ fn block_drafter_generate_floor_uses_full_block_width() {
     assert_eq!(
         ctrl.generate_with_pld(7, 128, true, 0),
         DraftDecision::Neural(5),
-        "block drafters must generate the full native block width prepared for head passes"
+        "unsnapped widths above the prepared ladder must snap down"
+    );
+    let mut narrow = DraftController::with_lookahead_tail(5, 7, Arc::new(DraftLoad::default()))
+        .with_prepared_block_widths(&[1, 3, 5]);
+    assert_eq!(
+        narrow.generate_with_pld(1, 128, true, 0),
+        DraftDecision::Neural(1),
+        "prepared snap must not raise a width-1 choice toward the native block floor"
     );
 }
 

@@ -2150,25 +2150,20 @@ impl DraftController {
             .unwrap_or(0)
     }
 
-    /// Snap neural block generate width to a prepared head pass, optionally
-    /// raising to the prepared floor when anchored.
+    /// Snap neural block generate width down to a prepared head pass. Never
+    /// raises a narrow cost-model choice toward [`Self::block_generate_floor`]:
+    /// wide native blocks are only taken when verify/draft economics win.
     fn finalize_neural_block_width(
         &self,
         generated: usize,
         limit: usize,
-        anchored: bool,
-        measuring: bool,
+        _anchored: bool,
+        _measuring: bool,
     ) -> usize {
         if generated == 0 {
             return 0;
         }
-        let mut width = self.snap_prepared_block_width(generated.min(limit));
-        if anchored && !measuring && self.block_generate_floor > 0 {
-            let floor = self.snap_prepared_block_width(self.block_generate_floor.min(limit));
-            width = width.max(floor);
-            width = self.snap_prepared_block_width(width.min(limit));
-        }
-        width
+        self.snap_prepared_block_width(generated.min(limit))
     }
 
     /// A controller for a block drafter whose native proposal count

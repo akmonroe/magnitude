@@ -1495,7 +1495,7 @@ native routed_experts for vulkan from "vulkan/routed_experts.comp":
     static (H, F, GS, US, LB)
     records (expert_gate, expert_up, expert_down, records_gate, records_up, records_down)
     project routed grouped (expert_gate, expert_up) down (expert_down)
-    restate TILE_M in [32, 64, 128] default 128
+    restate TILE_M in [32, 64, 128] default 64
 
 # CPU: the grouped window of the normalized rows is the projection's operand,
 # formed once by the operator's `form` launch; work item (x, b) owns ROWS
@@ -2342,7 +2342,7 @@ native routed_experts_up for vulkan from "vulkan/routed_experts_up.comp":
     static (H, F, US, RHT)
     records (expert_up, expert_down, records_up, records_down)
     project routed grouped (expert_up) down (expert_down)
-    restate TILE_M in [32, 64, 128] default 128
+    restate TILE_M in [32, 64, 128] default 64
     launch routed_experts_up_rht before quantize when RHT == 1:
         threadgroups (ceil_div(F / 256, 2), B * T, 1)
         threads_per_threadgroup (64, 1, 1)

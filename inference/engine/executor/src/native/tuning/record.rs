@@ -220,12 +220,10 @@ impl StoredChoice {
     /// from a measured candidate, not from serving the canonical default after
     /// the budget ran out ([`TuningDisposition::CanonicalFallback`]).
     fn expired_promoted_choice_is_reusable(&self) -> bool {
-        if !self.chosen.promoted {
-            return false;
-        }
         if matches!(
             self.disposition,
             TuningDisposition::CanonicalFallback { .. }
+                | TuningDisposition::ReferenceFallback { .. }
         ) {
             return false;
         }
@@ -357,10 +355,10 @@ mod reusable_on_load_tests {
     }
 
     #[test]
-    fn expired_promoted_qualified_measured_stored_choice_is_reusable_on_load() {
+    fn expired_qualified_measured_stored_choice_is_reusable_on_load() {
         let choice = expired_settled_choice(
             TuningDisposition::QualifiedCandidate,
-            true,
+            false,
             1,
             true,
         );
@@ -368,12 +366,12 @@ mod reusable_on_load_tests {
     }
 
     #[test]
-    fn expired_with_measured_but_not_promoted_is_not_reusable_on_load() {
+    fn expired_qualified_without_measured_evidence_is_not_reusable_on_load() {
         let choice = expired_settled_choice(
             TuningDisposition::QualifiedCandidate,
-            false,
-            1,
             true,
+            1,
+            false,
         );
         assert!(!choice.reusable_on_load(Duration::from_secs(60), false));
     }
