@@ -3898,6 +3898,33 @@ fn block_lookahead_neural_generate_matches_prepared_block_widths() {
 }
 
 #[test]
+fn block_draft_snaps_proposal_limit_tail_to_prepared_block_widths() {
+    use crate::RoundState;
+
+    let prepared = [1_u8, 3, 7];
+    for remaining in 2..=8 {
+        let limit = RoundState::proposal_limit(7, remaining, remaining, false);
+        if limit == 0 {
+            continue;
+        }
+        let load = Arc::new(DraftLoad::default());
+        let mut ctrl = DraftController::with_lookahead_tail(7, 7, load)
+            .with_prepared_block_widths(&prepared);
+        let width = match ctrl.generate_with_pld(limit, 64, true, 0) {
+            super::DraftDecision::Neural(width) => width,
+            super::DraftDecision::Plain => 0,
+            other => panic!("remaining={remaining} limit={limit} got {other:?}"),
+        };
+        if width > 0 {
+            assert!(
+                prepared.contains(&(width as u8)),
+                "remaining={remaining} limit={limit} generated={width} not in {prepared:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn block_drafter_snaps_to_widest_prepared_width_on_full_native_block() {
     let load = Arc::new(DraftLoad::default());
     let mut ctrl = DraftController::with_lookahead_tail(7, 7, load).with_prepared_block_widths(&[1, 3, 7]);

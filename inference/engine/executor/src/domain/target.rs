@@ -112,13 +112,13 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             None
         };
         if let Some(traced) = traced {
-            match self.domain.device().trace_submissions(
-                if std::env::var("MAGNITUDE_TRACE_TARGET_DETAIL").as_deref() == Ok("submissions") {
-                    seismic::TraceDetail::Submissions
-                } else {
-                    seismic::TraceDetail::Launches
-                },
-            ) {
+            if std::env::var("MAGNITUDE_TRACE_TARGET_DETAIL").as_deref() == Ok("submissions") {
+                eprintln!(
+                    "target trace: per-entry GPU attribution uses launch-level timing \
+                     (MAGNITUDE_TRACE_TARGET_DETAIL=submissions does not record per-launch device times)"
+                );
+            }
+            match self.domain.device().trace_submissions(seismic::TraceDetail::Launches) {
                 Ok(trace) => Some(trace),
                 Err(error) => {
                     traced.store(false, Ordering::Relaxed);

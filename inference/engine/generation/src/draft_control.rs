@@ -2133,16 +2133,42 @@ impl DraftController {
         self
     }
 
-    fn snap_prepared_block_width(&self, width: usize) -> usize {
+    fn resolved_prepared_block_widths(&self) -> &[usize] {
         if self.prepared_block_widths.is_empty() {
-            return width;
+            &self.ladder
+        } else {
+            &self.prepared_block_widths
         }
-        self.prepared_block_widths
+    }
+
+    fn snap_prepared_block_width(&self, width: usize) -> usize {
+        self.resolved_prepared_block_widths()
             .iter()
             .copied()
             .filter(|prepared| *prepared <= width)
             .max()
             .unwrap_or(0)
+    }
+
+    /// Snap neural block generate width to a prepared head pass, optionally
+    /// raising to the prepared floor when anchored.
+    fn finalize_neural_block_width(
+        &self,
+        generated: usize,
+        limit: usize,
+        anchored: bool,
+        measuring: bool,
+    ) -> usize {
+        if generated == 0 {
+            return 0;
+        }
+        let mut width = self.snap_prepared_block_width(generated.min(limit));
+        if anchored && !measuring && self.block_generate_floor > 0 {
+            let floor = self.snap_prepared_block_width(self.block_generate_floor.min(limit));
+            width = width.max(floor);
+            width = self.snap_prepared_block_width(width.min(limit));
+        }
+        width
     }
 
     /// A controller for a block drafter whose native proposal count
@@ -2508,10 +2534,19 @@ impl DraftController {
                 if anchored && choice.generated <= limit =>
             {
                 self.chosen = Some(true);
-                self.choice = choice;
                 self.probe_verify = probe_verify;
-                self.timing.expected = ExpectedLaunch::Draft(choice.generated);
-                return DraftDecision::Neural(choice.generated);
+                let generated = self.finalize_neural_block_width(
+                    choice.generated,
+                    limit,
+                    anchored,
+                    false,
+                );
+                self.choice = RoundChoice {
+                    generated,
+                    ..choice
+                };
+                self.timing.expected = ExpectedLaunch::Draft(generated);
+                return DraftDecision::Neural(generated);
             }
             _ => {}
         }
@@ -2810,15 +2845,8 @@ impl DraftController {
         } else {
             knee_probe.or(wider_unsettled).unwrap_or(generated)
         };
-        if generated > 0 && !self.prepared_block_widths.is_empty() {
-            generated = self.snap_prepared_block_width(generated.min(limit));
-            if anchored && !measuring && self.block_generate_floor > 0 {
-                let floor = self.snap_prepared_block_width(self.block_generate_floor.min(limit));
-                generated = generated.max(floor);
-                generated = self.snap_prepared_block_width(generated.min(limit));
-            }
-        } else if anchored && !measuring && self.block_generate_floor > 0 {
-            generated = generated.max(self.block_generate_floor.min(limit));
+        if generated > 0 {
+            generated = self.finalize_neural_block_width(generated, limit, anchored, measuring);
         }
         let debug_transition = if !measuring && self.chosen != Some(generated > 0) {
             Some((

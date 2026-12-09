@@ -4822,27 +4822,6 @@ fn block_head_requirements_reject_unprepared_draft_width() {
     use crate::planning::fixtures::separate_draft_fixture;
     use crate::{DraftWidths, PlannedMethod};
 
-    let select = SelectSpec {
-        sampling: crate::Sampling::Greedy,
-        seed: 0,
-        position: 0,
-        domain: 0,
-        mask: None,
-        shaping: crate::Shaping::default(),
-        history: None,
-    };
-    let block_head = |proposals: usize| Operation::Head {
-        request: RequestId(1),
-        phase: crate::HeadPhase::Generation,
-        tokens: vec![crate::TokenId(1)],
-        conditioning: crate::FeatureRows::new(vec![0u8; 4].into(), 1)
-            .unwrap()
-            .into(),
-        position: 0,
-        proposals: vec![select.clone(); proposals],
-        form: crate::DraftForm::Block,
-    };
-
     let (mut definition, manifest) = separate_draft_fixture(true);
     definition
         .draft
@@ -4866,6 +4845,27 @@ fn block_head_requirements_reject_unprepared_draft_width() {
     let request = RequestId(1);
     measure_load(&mut domain, &mut bindings);
     open(&mut domain, &mut bindings, request);
+    let select = SelectSpec {
+        sampling: crate::Sampling::Greedy,
+        seed: 0,
+        position: 0,
+        domain: 0,
+        mask: None,
+        shaping: crate::Shaping::default(),
+        history: None,
+    };
+    let row_bytes = domain.head_conditioning_bytes();
+    let block_head = |proposals: usize| Operation::Head {
+        request,
+        phase: crate::HeadPhase::Generation,
+        tokens: vec![crate::TokenId(1)],
+        conditioning: crate::FeatureRows::new(vec![0u8; row_bytes].into(), 1)
+            .unwrap()
+            .into(),
+        position: 0,
+        proposals: vec![select.clone(); proposals],
+        form: crate::DraftForm::Block,
+    };
     assert_eq!(
         domain.execution.policy().method().block_widths(),
         vec![1, 3],
