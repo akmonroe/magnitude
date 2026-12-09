@@ -148,10 +148,19 @@ impl PlannedMethod {
         match self {
             Self::Plain => 0,
             Self::Mtp {
+                greedy_proposals,
+                sampled_proposals,
                 widths: DraftWidths::Fixed(generated),
-                ..
+            } => {
+                if generated > 0 {
+                    generated
+                } else {
+                    // `Fixed(0)` is a fronting load's budget (draft nothing on
+                    // front passes); head graphs still seal to the proposal counts.
+                    greedy_proposals.max(sampled_proposals)
+                }
             }
-            | Self::DFlash {
+            Self::DFlash {
                 widths: DraftWidths::Fixed(generated),
                 ..
             } => generated,
@@ -269,5 +278,10 @@ mod tests {
         };
         assert_eq!(mtp(DraftWidths::Adaptive).draft_widths(), [0, 1, 3]);
         assert_eq!(mtp(DraftWidths::Fixed(2)).draft_widths(), [0, 2]);
+        assert_eq!(
+            mtp(DraftWidths::Fixed(0)).widest(),
+            3,
+            "MTP Fixed(0) still caps to sealed head proposal width"
+        );
     }
 }

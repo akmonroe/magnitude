@@ -4843,7 +4843,13 @@ fn block_head_requirements_reject_unprepared_draft_width() {
         form: crate::DraftForm::Block,
     };
 
-    let (definition, manifest) = separate_draft_fixture(true);
+    let (mut definition, manifest) = separate_draft_fixture(true);
+    definition
+        .draft
+        .as_mut()
+        .expect("separate draft fixture")
+        .block_size = 8;
+    definition.validate().unwrap();
     let method = PlannedMethod::DFlash {
         proposals: 3,
         widths: DraftWidths::Adaptive,
